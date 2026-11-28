@@ -12,7 +12,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/waya0125/reconeseg/internal/gvsc200"
 	"github.com/waya0125/reconeseg/internal/siano"
+	"github.com/waya0125/reconeseg/internal/uot100"
 	"github.com/waya0125/reconeseg/internal/usbfs"
 )
 
@@ -37,8 +39,9 @@ type model struct {
 
 var models = []model{
 	{name: "KEIAN KDK-ONESEG-MINI/U2（Siano Nova B）", id: usbfs.ID{Vendor: 0x187f, Product: 0x0201}, open: openSiano},
-	{name: "ヒロ・コーポレーション UOT-100（SEAGRAND）", id: usbfs.ID{Vendor: 0x10c4, Product: 0x2030}},
-	{name: "I-O DATA GV-SC200", id: usbfs.ID{Vendor: 0x04bb, Product: 0x051d}},
+	// UOT-100 と GV-SC200 は、2026-11-28 時点で初期化・選局までは実機で通るが、復調のロックと TS はまだ確かめていない
+	{name: "ヒロ・コーポレーション UOT-100（SEAGRAND）", id: usbfs.ID{Vendor: 0x10c4, Product: 0x2030}, open: openUOT100},
+	{name: "I-O DATA GV-SC200", id: usbfs.ID{Vendor: 0x04bb, Product: 0x051d}, open: openGVSC200},
 }
 
 type found struct {
@@ -207,6 +210,103 @@ func (t *sianoTuner) Close() error {
 	err := t.dev.Close()
 	if t.dev.BadMessages > 0 || t.dev.DroppedTS > 0 {
 		fmt.Fprintf(os.Stderr, "siano: %d bad messages, %d dropped TS chunks\n", t.dev.BadMessages, t.dev.DroppedTS)
+	}
+	return err
+}
+
+// gvscTuner は I-O DATA GV-SC200。
+type gvscTuner struct{ dev *gvsc200.Device }
+
+func openGVSC200(path string, o *options, log io.Writer) (tuner, error) {
+	fmt.Fprintln(log, "GV-SC200: 受信はまだ確かめていない（初期化と選局の手順だけ実機で確認済み）")
+	dev, err := gvsc200.Open(path, log)
+	if err != nil {
+		return nil, err
+	}
+	return &gvscTuner{dev: dev}, nil
+}
+
+func (t *gvscTuner) Path() string { return t.dev.USB.Path() }
+
+func (t *gvscTuner) Tune(ch int, o *options, log io.Writer) error {
+	if o.freq != 0 {
+		return errors.New("GV-SC200 は --freq を使えない（チャンネルで選ぶ）")
+	}
+	return t.dev.Tune(ch)
+}
+
+func (t *gvscTuner) StartTS(o *options, log io.Writer) {
+	if err := t.dev.StartTS(); err != nil {
+		fmt.Fprintf(log, "GV-SC200: TS を受け始められない: %v\n", err)
+	}
+}
+
+func (t *gvscTuner) Signal() (string, bool, error) {
+	lock, err := t.dev.ReadDemod(gvsc200.RegLock)
+	if err != nil {
+		return "", false, err
+	}
+	level, err := t.dev.ReadDemod(gvsc200.RegLevel)
+	if err != nil {
+		return "", false, err
+	}
+	locked := gvsc200.Locked(lock)
+	return fmt.Sprintf("state: %#02x (locked %v), level: %#02x", lock, locked, level), locked, nil
+}
+
+func (t *gvscTuner) TS() <-chan []byte { return t.dev.TS() }
+
+func (t *gvscTuner) Close() error { return t.dev.Close() }
+
+// uotTuner はヒロ・コーポレーション UOT-100。
+// 返事と TS が同じエンドポイントに来るので、TS を受け始めたあとは状態を読まない（最後に読んだ値を返す）。
+type uotTuner struct {
+	dev       *uot100.Device
+	last      byte
+	streaming bool
+}
+
+func openUOT100(path string, o *options, log io.Writer) (tuner, error) {
+	fmt.Fprintln(log, "UOT-100: 受信はまだ確かめていない（初期化と選局、PLL のロックまで実機で確認済み）")
+	dev, err := uot100.Open(path, log)
+	if err != nil {
+		return nil, err
+	}
+	return &uotTuner{dev: dev}, nil
+}
+
+func (t *uotTuner) Path() string { return t.dev.USB.Path() }
+
+func (t *uotTuner) Tune(ch int, o *options, log io.Writer) error {
+	return t.dev.Tune(o.frequency())
+}
+
+func (t *uotTuner) StartTS(o *options, log io.Writer) {
+	if err := t.dev.StartTS(); err != nil {
+		fmt.Fprintf(log, "UOT-100: TS を受け始められない: %v\n", err)
+		return
+	}
+	t.streaming = true
+}
+
+func (t *uotTuner) Signal() (string, bool, error) {
+	if !t.streaming {
+		v, err := t.dev.Status()
+		if err != nil {
+			return "", false, err
+		}
+		t.last = v
+	}
+	locked := t.last == uot100.LockValue
+	return fmt.Sprintf("state: %#02x (locked %v)", t.last, locked), locked, nil
+}
+
+func (t *uotTuner) TS() <-chan []byte { return t.dev.TS() }
+
+func (t *uotTuner) Close() error {
+	err := t.dev.Close()
+	if t.dev.StatusChunks > 0 {
+		fmt.Fprintf(os.Stderr, "UOT-100: %d status chunks\n", t.dev.StatusChunks)
 	}
 	return err
 }
