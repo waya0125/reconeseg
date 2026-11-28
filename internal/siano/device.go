@@ -217,12 +217,12 @@ func (d *Device) Init(fw func() (*Firmware, error)) error {
 		}
 	}
 	fmt.Fprintf(d.log, "siano: %v\n", v)
-	if v.ROM() {
+	if v.ROM() || d.Opt.Reload {
 		f, err := fw()
 		if err != nil {
 			return err
 		}
-		if err := d.download(f); err != nil {
+		if err := d.download(f, !v.ROM()); err != nil {
 			return fmt.Errorf("ファームを送れない: %w", err)
 		}
 		if v, err = d.ReadVersion(); err != nil {
@@ -250,10 +250,18 @@ func (d *Device) Init(fw func() (*Firmware, error)) error {
 	return nil
 }
 
-// download はファームを送って動かす（smscore_load_firmware_family2 の、ROM から始めるとき）。
-func (d *Device) download(fw *Firmware) error {
-	fmt.Fprintf(d.log, "siano: firmware %d bytes to %#x\n", fw.Length, fw.Start)
-	for i, msg := range fw.downloadMessages() {
+// download はファームを送って動かす（smscore_load_firmware_family2 と同じ）。
+// reload なら、動いているファームを入れ替える手順（SW_RELOAD）で送る。
+func (d *Device) download(fw *Firmware, reload bool) error {
+	addr := fw.Start
+	if reload {
+		if _, err := d.request(encode(msgSWReloadStartReq, 0), msgSWReloadStartRes, replyTimeout); err != nil {
+			return fmt.Errorf("入れ替えを始められない: %w", err)
+		}
+		addr = fw.reloadAddress()
+	}
+	fmt.Fprintf(d.log, "siano: firmware %d bytes to %#x (reload %v)\n", fw.Length, addr, reload)
+	for i, msg := range fw.downloadMessages(addr) {
 		if _, err := d.request(msg, msgDataDownloadRes, replyTimeout); err != nil {
 			return fmt.Errorf("%d 個目: %w", i, err)
 		}
@@ -265,6 +273,13 @@ func (d *Device) download(fw *Firmware) error {
 	if got, want := m.u32(0), fw.Sum(); got != want {
 		// smscore も確かめるだけで止めない。記録だけ残す
 		fmt.Fprintf(d.log, "siano: firmware checksum %#x (expected %#x)\n", got, want)
+	}
+	if reload {
+		if err := d.send(encode(msgSWReloadExecReq, 0)); err != nil {
+			return err
+		}
+		time.Sleep(400 * time.Millisecond)
+		return nil
 	}
 	// 入口・優先度 6・スタック 0x200・引数 0・タスク 4（smscore と同じ）
 	if _, err := d.request(encode(msgSWDownloadTriggerRq, 0, fw.Start, 6, 0x200, 0, 4), msgSWDownloadTriggerRs, replyTimeout); err != nil {
@@ -282,6 +297,8 @@ type Options struct {
 	Segment    uint32 // ISDBT_TUNE のセグメント番号
 	SourceZero bool   // BDA の制御の番号（201）ではなく 0 から送る
 	StatsEx    int    // 1 なら GET_STATISTICS_EX、-1 なら GET_STATISTICS、0 なら版で選ぶ
+	// Reload なら、ファームがもう動いていても入れ替える（別のファームを試すとき）
+	Reload bool
 }
 
 func (d *Device) src() uint8 {

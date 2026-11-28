@@ -71,7 +71,7 @@ func TestFirmware(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msgs := fw.downloadMessages()
+	msgs := fw.downloadMessages(fw.Start)
 	if len(msgs) != 3 {
 		t.Fatalf("%d 個（3 個のはず）", len(msgs))
 	}

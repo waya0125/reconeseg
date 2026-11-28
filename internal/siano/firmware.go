@@ -62,9 +62,8 @@ func (fw *Firmware) Sum() uint32 {
 
 // downloadMessages はファームを MSG_SMS_DATA_DOWNLOAD_REQ の並びにする。
 // 中身は 240 バイトずつ、送り先の番地を足しながら送る。
-func (fw *Firmware) downloadMessages() [][]byte {
+func (fw *Firmware) downloadMessages(addr uint32) [][]byte {
 	var msgs [][]byte
-	addr := fw.Start
 	for rest := fw.Payload; len(rest) > 0; {
 		n := min(len(rest), maxPayload)
 		b := make([]byte, headerSize+4+n)
@@ -76,4 +75,12 @@ func (fw *Firmware) downloadMessages() [][]byte {
 		addr += uint32(n)
 	}
 	return msgs
+}
+
+// reloadAddress は、ファームが動いているところへ入れ替えるときの送り先（中身の 20 バイト目。smscore と同じ）。
+func (fw *Firmware) reloadAddress() uint32 {
+	if len(fw.Payload) < 24 {
+		return fw.Start
+	}
+	return binary.LittleEndian.Uint32(fw.Payload[20:])
 }

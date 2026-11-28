@@ -37,6 +37,9 @@ const (
 	msgGetVersionExReq     = 668
 	msgGetVersionExRes     = 669
 	msgDVBTBDAData         = 693
+	msgSWReloadStartReq    = 702
+	msgSWReloadStartRes    = 703
+	msgSWReloadExecReq     = 704
 	msgISDBTTuneReq        = 776
 	msgISDBTTuneRes        = 777
 	msgTransmissionInd     = 782
