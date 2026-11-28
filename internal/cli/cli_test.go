@@ -65,9 +65,11 @@ func TestAligner(t *testing.T) {
 		out = append(out, a.feed(stream[:n])...)
 		stream = stream[n:]
 	}
-	if a.skipped != 3 || len(out) != 4*packetSize {
+	// 最後のパケットは次の受信まで持っておく
+	if a.skipped != 3 || len(out) != 3*packetSize {
 		t.Fatalf("skipped %d, %d バイト", a.skipped, len(out))
 	}
+	out = append(out, a.feed(packet(4))...)
 	for i := range 4 {
 		if !bytes.Equal(out[i*packetSize:(i+1)*packetSize], packet(byte(i))) {
 			t.Fatalf("%d 個目が違う", i)
@@ -85,8 +87,8 @@ func TestAlignerMidGap(t *testing.T) {
 	}
 	a := &aligner{}
 	out := a.feed(stream)
-	if len(out) != 4*packetSize {
-		t.Fatalf("%d バイト（4 パケットのはず）", len(out))
+	if len(out) != 3*packetSize {
+		t.Fatalf("%d バイト（3 パケットのはず。最後は持っておく）", len(out))
 	}
 	for i := 0; i < len(out); i += packetSize {
 		if out[i] != 0x47 {

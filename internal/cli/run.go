@@ -135,10 +135,11 @@ func (a *aligner) feed(chunk []byte) []byte {
 	a.rest = nil
 	out := make([]byte, 0, len(buf))
 	i := 0
-	for i+packetSize <= len(buf) {
-		// パケットの頭が同期バイトで、次のパケットの頭も同期バイト（届いていれば）なら 1 パケット出す。
-		// 途中で区切りがずれても（転送の欠けなど）、そこから探し直す
-		if buf[i] == 0x47 && (i+2*packetSize > len(buf) || buf[i+packetSize] == 0x47) {
+	// パケットの頭が同期バイトで、次のパケットの頭も同期バイトなら 1 パケット出す。
+	// 次の頭が届いていない最後のパケットは、次の受信まで持っておく。
+	// 途中で区切りがずれても（転送の欠けなど）、そこから探し直す
+	for i+packetSize < len(buf) {
+		if buf[i] == 0x47 && buf[i+packetSize] == 0x47 {
 			out = append(out, buf[i:i+packetSize]...)
 			i += packetSize
 			continue
