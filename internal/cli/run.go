@@ -43,7 +43,7 @@ func run(o *options, log io.Writer) error {
 	if err := t.Tune(o.channel, o, log); err != nil {
 		return err
 	}
-	fmt.Fprintf(log, "channel: %d (%d Hz)\n", o.channel, frequency(o.channel))
+	fmt.Fprintf(log, "channel: %d (%d Hz)\n", o.channel, o.frequency())
 	waitLock(t, time.Duration(o.lockWait*float64(time.Second)), log)
 	t.StartTS(o, log)
 

@@ -145,6 +145,7 @@ func openSiano(path string, o *options, log io.Writer) (tuner, error) {
 	if err != nil {
 		return nil, err
 	}
+	dev.Opt = o.siano
 	loadFW := func() (*siano.Firmware, error) {
 		var errs []error
 		for _, p := range firmwarePaths(o) {
@@ -168,7 +169,7 @@ func openSiano(path string, o *options, log io.Writer) (tuner, error) {
 func (t *sianoTuner) Path() string { return t.dev.USB.Path() }
 
 func (t *sianoTuner) Tune(ch int, o *options, log io.Writer) error {
-	return t.dev.Tune(frequency(ch))
+	return t.dev.Tune(o.frequency())
 }
 
 func (t *sianoTuner) StartTS(o *options, log io.Writer) {

@@ -49,6 +49,9 @@ type Device struct {
 
 	signal atomic.Int32
 
+	// Opt は Init の前に決める
+	Opt Options
+
 	// trace が true なら、送ったメッセージと受けた返事・知らせ（TS 以外）を log に書く
 	trace bool
 
@@ -238,6 +241,9 @@ func (d *Device) Init(fw func() (*Firmware, error)) error {
 	if !v.Supports(ModeISDBTBDA) {
 		mode = ModeISDBT
 	}
+	if d.Opt.Mode != 0 {
+		mode = d.Opt.Mode
+	}
 	if _, err := d.request(encode(msgInitDeviceReq, 0, uint32(mode)), msgInitDeviceRes, replyTimeout); err != nil {
 		return fmt.Errorf("モード %d にできない: %w", mode, err)
 	}
@@ -268,10 +274,34 @@ func (d *Device) download(fw *Firmware) error {
 	return nil
 }
 
+// Options は、手順を調べるために既定から変えられる値（ふつうは零値のまま）。
+type Options struct {
+	Mode       int    // INIT_DEVICE で選ぶモード。0 なら ISDB-T BDA（受けられなければ ISDB-T）
+	Bandwidth  int    // ISDBT_TUNE の帯域。-1 なら 1 セグメント（4）
+	Crystal    uint32 // ISDBT_TUNE の水晶。0 なら 12 MHz
+	Segment    uint32 // ISDBT_TUNE のセグメント番号
+	SourceZero bool   // BDA の制御の番号（201）ではなく 0 から送る
+	StatsEx    int    // 1 なら GET_STATISTICS_EX、-1 なら GET_STATISTICS、0 なら版で選ぶ
+}
+
+func (d *Device) src() uint8 {
+	if d.Opt.SourceZero {
+		return 0
+	}
+	return bdaControlMsgID
+}
+
 // Tune は ISDB-T の 1 セグメントを、frequency（Hz、チャンネルの中心）で選ぶ。
 func (d *Device) Tune(frequency uint32) error {
 	d.signal.Store(int32(SignalUnknown))
-	msg := encode(msgISDBTTuneReq, bdaControlMsgID, frequency, bwISDBT1Seg, crystalHz, 0)
+	bw, crystal := uint32(bwISDBT1Seg), uint32(crystalHz)
+	if d.Opt.Bandwidth >= 0 {
+		bw = uint32(d.Opt.Bandwidth)
+	}
+	if d.Opt.Crystal != 0 {
+		crystal = d.Opt.Crystal
+	}
+	msg := encode(msgISDBTTuneReq, d.src(), frequency, bw, crystal, d.Opt.Segment)
 	if _, err := d.request(msg, msgISDBTTuneRes, replyTimeout); err != nil {
 		return fmt.Errorf("%d Hz を選べない: %w", frequency, err)
 	}
@@ -280,7 +310,7 @@ func (d *Device) Tune(frequency uint32) error {
 
 // AddPID は TS で通す PID を足す（0x2000 は全部）。
 func (d *Device) AddPID(pid uint16) error {
-	m, err := d.request(encode(msgAddPIDFilterReq, bdaControlMsgID, uint32(pid)), msgAddPIDFilterRes, replyTimeout)
+	m, err := d.request(encode(msgAddPIDFilterReq, d.src(), uint32(pid)), msgAddPIDFilterRes, replyTimeout)
 	if err != nil {
 		return fmt.Errorf("PID %#x を足せない: %w", pid, err)
 	}
@@ -292,14 +322,14 @@ func (d *Device) AddPID(pid uint16) error {
 
 // RemovePID は AddPID で足した PID を外す。
 func (d *Device) RemovePID(pid uint16) error {
-	_, err := d.request(encode(msgRemovePIDFilterReq, bdaControlMsgID, uint32(pid)), msgRemovePIDFilterRes, replyTimeout)
+	_, err := d.request(encode(msgRemovePIDFilterReq, d.src(), uint32(pid)), msgRemovePIDFilterRes, replyTimeout)
 	return err
 }
 
 // Stats は受信の状態を読む。
 func (d *Device) Stats() (Stats, error) {
-	if d.version.FWVersion() >= 0x800 {
-		m, err := d.request(encode(msgGetStatisticsExReq, bdaControlMsgID), msgGetStatisticsExRes, replyTimeout)
+	if d.Opt.StatsEx > 0 || (d.Opt.StatsEx == 0 && d.version.FWVersion() >= 0x800) {
+		m, err := d.request(encode(msgGetStatisticsExReq, d.src()), msgGetStatisticsExRes, replyTimeout)
 		if err != nil {
 			return Stats{}, err
 		}
@@ -309,7 +339,7 @@ func (d *Device) Stats() (Stats, error) {
 		}
 		return parseStats(m.Payload[4:])
 	}
-	m, err := d.request(encode(msgGetStatisticsReq, bdaControlMsgID), msgGetStatisticsRes, replyTimeout)
+	m, err := d.request(encode(msgGetStatisticsReq, d.src()), msgGetStatisticsRes, replyTimeout)
 	if err != nil {
 		return Stats{}, err
 	}
