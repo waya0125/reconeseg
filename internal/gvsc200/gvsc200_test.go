@@ -73,3 +73,11 @@ func TestReadDemod(t *testing.T) {
 		t.Errorf("% x", b.writes[0])
 	}
 }
+
+func TestLocked(t *testing.T) {
+	for v := 0; v < 256; v++ {
+		if Locked(byte(v)) != (v == 0x0a) {
+			t.Errorf("Locked(%#02x)", v)
+		}
+	}
+}

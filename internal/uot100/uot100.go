@@ -7,6 +7,7 @@
 // 手順は Windows のアプリと SIUSBXP.sys の調べから起こした。
 // 2026-11-28 時点で、初期化・選局の書き込みと PLL のロックは実機で通ったが、
 // 復調のロック（装置 0 の reg 0x32 = 0x0a）と TS の受信はまだ確かめられていない。
+// 付属アプリ（uot_100.exe）の制御は、初期化・選局・状態の読み出し・開始・停止のほかに無く、鍵の交換などの保護も見当たらない。
 package uot100
 
 import (
@@ -120,6 +121,18 @@ type Bus interface {
 	Bulk(endpoint uint8, data []byte, timeoutMS uint32) (int, error)
 }
 
+// flusher は USBXpress の溜まりを捨てられる Bus（usbfs の機器）。
+type flusher interface {
+	Control(requestType, request uint8, value, index uint16, data []byte, timeoutMS uint32) (int, error)
+}
+
+// flush は USBXpress の送受信の溜まりを捨てる（ベンダー要求 0x02、wValue 1。アプリの SI_FlushBuffers に当たる）。
+func (c *Ctrl) flush() {
+	if f, ok := c.Bus.(flusher); ok {
+		_, _ = f.Control(0x40, 0x02, 0x0001, 0, nil, timeoutMS)
+	}
+}
+
 // Ctrl は命令のやり取りだけを受け持つ（TS の受信が始まる前に使う）。
 type Ctrl struct {
 	Bus   Bus
@@ -169,6 +182,8 @@ func (c *Ctrl) Read(dev, reg byte) (byte, error) {
 	c.sleep(50 * time.Millisecond)
 	buf := make([]byte, 64)
 	n, err := c.Bus.Bulk(epIn, buf, timeoutMS)
+	// アプリは読むたびに SI_FlushBuffers で送受信の溜まりを捨てている
+	c.flush()
 	if err != nil {
 		return 0, err
 	}
@@ -237,6 +252,7 @@ func (c *Ctrl) Tune(hz uint32) error {
 	if lo < 400 || lo >= 787 {
 		return fmt.Errorf("uot100: %.3f MHz は選べない（UHF の 13〜62ch だけ）", center)
 	}
+	c.flush()
 	// 周波数ごとの 6 組。VCO の reg 0x75 はこのあと上書きする（アプリでの前後は未確認）
 	if err := c.writeAll(devTuner, bandExtra(center), 5*time.Millisecond); err != nil {
 		return err

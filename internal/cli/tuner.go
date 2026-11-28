@@ -12,7 +12,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/waya0125/reconeseg/internal/gvsc200"
 	"github.com/waya0125/reconeseg/internal/siano"
 	"github.com/waya0125/reconeseg/internal/uot100"
 	"github.com/waya0125/reconeseg/internal/usbfs"
@@ -35,13 +34,23 @@ type model struct {
 	id   usbfs.ID
 	// open が nil の機種は、見つけても使えない（制御の手順を調べている途中）
 	open func(path string, o *options, log io.Writer) (tuner, error)
+	// blocked は使えない理由（空なら「調べている途中」）
+	blocked string
+}
+
+func (m model) unusable() string {
+	if m.blocked != "" {
+		return m.blocked
+	}
+	return "まだ使えない（制御の手順を調べている途中）"
 }
 
 var models = []model{
 	{name: "KEIAN KDK-ONESEG-MINI/U2（Siano Nova B）", id: usbfs.ID{Vendor: 0x187f, Product: 0x0201}, open: openSiano},
 	// UOT-100 と GV-SC200 は、2026-11-28 時点で初期化・選局までは実機で通るが、復調のロックと TS はまだ確かめていない
 	{name: "ヒロ・コーポレーション UOT-100（SEAGRAND）", id: usbfs.ID{Vendor: 0x10c4, Product: 0x2030}, open: openUOT100},
-	{name: "I-O DATA GV-SC200", id: usbfs.ID{Vendor: 0x04bb, Product: 0x051d}, open: openGVSC200},
+	// GV-SC200 は付属アプリが初期化の前に機器と暗号の鍵を交換している（保護の仕組みなので実装しない）。そのため使えない
+	{name: "I-O DATA GV-SC200", id: usbfs.ID{Vendor: 0x04bb, Product: 0x051d}, blocked: "機器との鍵の交換（保護の仕組み）が要るので、reconeseg では使えない"},
 }
 
 type found struct {
@@ -83,7 +92,7 @@ func openTuner(o *options, log io.Writer) (tuner, error) {
 			return nil, err
 		}
 		if m.open == nil {
-			return nil, fmt.Errorf("%s はまだ使えない（制御の手順を調べている途中）", m.name)
+			return nil, fmt.Errorf("%s は%s", m.name, m.unusable())
 		}
 		return m.open(o.device, o, log)
 	}
@@ -100,14 +109,14 @@ func openTuner(o *options, log io.Writer) (tuner, error) {
 		}
 		f := all[o.index]
 		if f.model.open == nil {
-			return nil, fmt.Errorf("%s（%s）はまだ使えない（制御の手順を調べている途中）", f.path, f.model.name)
+			return nil, fmt.Errorf("%s（%s）は%s", f.path, f.model.name, f.model.unusable())
 		}
 		return f.model.open(f.path, o, log)
 	}
 	var errs []error
 	for _, f := range all {
 		if f.model.open == nil {
-			errs = append(errs, fmt.Errorf("%s（%s）はまだ使えない", f.path, f.model.name))
+			errs = append(errs, fmt.Errorf("%s（%s）は%s", f.path, f.model.name, f.model.unusable()))
 			continue
 		}
 		t, err := f.model.open(f.path, o, log)
@@ -213,50 +222,6 @@ func (t *sianoTuner) Close() error {
 	}
 	return err
 }
-
-// gvscTuner は I-O DATA GV-SC200。
-type gvscTuner struct{ dev *gvsc200.Device }
-
-func openGVSC200(path string, o *options, log io.Writer) (tuner, error) {
-	fmt.Fprintln(log, "GV-SC200: 受信はまだ確かめていない（初期化と選局の手順だけ実機で確認済み）")
-	dev, err := gvsc200.Open(path, log)
-	if err != nil {
-		return nil, err
-	}
-	return &gvscTuner{dev: dev}, nil
-}
-
-func (t *gvscTuner) Path() string { return t.dev.USB.Path() }
-
-func (t *gvscTuner) Tune(ch int, o *options, log io.Writer) error {
-	if o.freq != 0 {
-		return errors.New("GV-SC200 は --freq を使えない（チャンネルで選ぶ）")
-	}
-	return t.dev.Tune(ch)
-}
-
-func (t *gvscTuner) StartTS(o *options, log io.Writer) {
-	if err := t.dev.StartTS(); err != nil {
-		fmt.Fprintf(log, "GV-SC200: TS を受け始められない: %v\n", err)
-	}
-}
-
-func (t *gvscTuner) Signal() (string, bool, error) {
-	lock, err := t.dev.ReadDemod(gvsc200.RegLock)
-	if err != nil {
-		return "", false, err
-	}
-	level, err := t.dev.ReadDemod(gvsc200.RegLevel)
-	if err != nil {
-		return "", false, err
-	}
-	locked := gvsc200.Locked(lock)
-	return fmt.Sprintf("state: %#02x (locked %v), level: %#02x", lock, locked, level), locked, nil
-}
-
-func (t *gvscTuner) TS() <-chan []byte { return t.dev.TS() }
-
-func (t *gvscTuner) Close() error { return t.dev.Close() }
 
 // uotTuner はヒロ・コーポレーション UOT-100。
 // 返事と TS が同じエンドポイントに来るので、TS を受け始めたあとは状態を読まない（最後に読んだ値を返す）。
