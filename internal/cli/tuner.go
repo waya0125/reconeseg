@@ -186,6 +186,7 @@ func (t *sianoTuner) StartTS(o *options, log io.Writer) {
 		}
 		t.pids = append(t.pids, pid)
 	}
+	t.dev.FlushTS()
 }
 
 func (t *sianoTuner) Signal() (string, bool, error) {

@@ -48,7 +48,8 @@ type Device struct {
 	ts      chan []byte
 	pumped  chan struct{}
 
-	signal atomic.Int32
+	signal  atomic.Int32
+	tunedAt time.Time
 
 	// Opt は Init の前に決める
 	Opt Options
@@ -297,6 +298,27 @@ func (d *Device) src() uint8 {
 	return bdaControlMsgID
 }
 
+// staleTS は、選局のあと TS を捨てる長さ。選局の前にチップや USB に残っていた、
+// 前のチャンネルの TS が数パケット混ざるのを避ける（実機で 19ch→25ch のとき先頭 10 パケット以内に出た）。
+const staleTS = 300 * time.Millisecond
+
+// FlushTS は、選局から staleTS たつのを待ってから、それまでに届いていた TS を捨てる。
+func (d *Device) FlushTS() {
+	if wait := staleTS - time.Since(d.tunedAt); wait > 0 {
+		time.Sleep(wait)
+	}
+	for {
+		select {
+		case _, ok := <-d.ts:
+			if !ok {
+				return
+			}
+		default:
+			return
+		}
+	}
+}
+
 // Tune は ISDB-T の 1 セグメントを、frequency（Hz、チャンネルの中心）で選ぶ。
 func (d *Device) Tune(frequency uint32) error {
 	d.signal.Store(int32(SignalUnknown))
@@ -311,6 +333,7 @@ func (d *Device) Tune(frequency uint32) error {
 	if _, err := d.request(msg, msgISDBTTuneRes, replyTimeout); err != nil {
 		return fmt.Errorf("%d Hz を選べない: %w", frequency, err)
 	}
+	d.tunedAt = time.Now()
 	return nil
 }
 
