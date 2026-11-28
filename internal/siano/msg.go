@@ -44,6 +44,8 @@ const (
 	msgISDBTTuneRes        = 777
 	msgTransmissionInd     = 782
 	msgSignalDetectedInd   = 827
+	msgTSEEnableReq        = 866
+	msgTSEEnableRes        = 867
 	msgNoSignalInd         = 828
 )
 

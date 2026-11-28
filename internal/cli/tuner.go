@@ -173,6 +173,11 @@ func (t *sianoTuner) Tune(ch int, o *options, log io.Writer) error {
 }
 
 func (t *sianoTuner) StartTS(o *options, log io.Writer) {
+	if !o.siano.NoTSE {
+		if err := t.dev.EnableTS(); err != nil {
+			fmt.Fprintf(log, "siano: TSE_ENABLE: %v\n", err)
+		}
+	}
 	// 選局の直後は機器が INTERFACE_LOCK/UNLOCK を出していて、その間の要求は返事が来ないことがあるので、復調を待ったあとに足す
 	for _, pid := range o.pids {
 		if err := t.dev.AddPID(pid); err != nil {

@@ -296,7 +296,8 @@ type Options struct {
 	Crystal    uint32 // ISDBT_TUNE の水晶。0 なら 12 MHz
 	Segment    uint32 // ISDBT_TUNE のセグメント番号
 	SourceZero bool   // BDA の制御の番号（201）ではなく 0 から送る
-	StatsEx    int    // 1 なら GET_STATISTICS_EX、-1 なら GET_STATISTICS、0 なら版で選ぶ
+	StatsEx    int    // 1 なら GET_STATISTICS_EX だけ、-1 なら GET_STATISTICS だけ、0 なら EX を先に試す
+	NoTSE      bool   // TSE_ENABLE を送らない
 	// Reload なら、ファームがもう動いていても入れ替える（別のファームを試すとき）
 	Reload bool
 }
@@ -344,23 +345,40 @@ func (d *Device) RemovePID(pid uint16) error {
 }
 
 // Stats は受信の状態を読む。
+// 既定では GET_STATISTICS_EX を先に試す（ROM の版が 0x800 未満でも、ISDB-T のファームはこちらに正しく答える。
+// GET_STATISTICS の返事は RF 以外がほぼ 0 だった）。返事が来なければ GET_STATISTICS に落とす。
 func (d *Device) Stats() (Stats, error) {
-	if d.Opt.StatsEx > 0 || (d.Opt.StatsEx == 0 && d.version.FWVersion() >= 0x800) {
-		m, err := d.request(encode(msgGetStatisticsExReq, d.src()), msgGetStatisticsExRes, replyTimeout)
-		if err != nil {
+	if d.Opt.StatsEx >= 0 {
+		m, err := d.request(encode(msgGetStatisticsExReq, d.src()), msgGetStatisticsExRes, time.Second)
+		if err == nil {
+			// 頭の 4 バイトは要求の結果
+			if len(m.Payload) < 4 {
+				return Stats{}, errors.New("統計の返事が短すぎる")
+			}
+			return parseStats(m.Payload[4:])
+		}
+		if d.Opt.StatsEx > 0 {
 			return Stats{}, err
 		}
-		// 頭の 4 バイトは要求の結果
-		if len(m.Payload) < 4 {
-			return Stats{}, errors.New("統計の返事が短すぎる")
-		}
-		return parseStats(m.Payload[4:])
 	}
 	m, err := d.request(encode(msgGetStatisticsReq, d.src()), msgGetStatisticsRes, replyTimeout)
 	if err != nil {
 		return Stats{}, err
 	}
 	return parseStats(m.Payload)
+}
+
+// EnableTS は MSG_SMS_TSE_ENABLE_REQ（中身なし）を送る。Windows の smsbda.sys が送っているもので、
+// Linux の smsdvb は送らない。返事が来なくても失敗にはしない。
+func (d *Device) EnableTS() error {
+	m, err := d.request(encode(msgTSEEnableReq, d.src()), msgTSEEnableRes, time.Second)
+	if err != nil {
+		return err
+	}
+	if r := m.u32(0); r != 0 {
+		return fmt.Errorf("TSE_ENABLE の返事 %#x", r)
+	}
+	return nil
 }
 
 // Close は受信を止めて機器を閉じる。

@@ -105,7 +105,8 @@ func parseArgs(name string, args []string, stderr io.Writer) (*options, error) {
 	fs.UintVar(&segment, "siano-segment", 0, "（調べる用・Siano）ISDBT_TUNE のセグメント番号")
 	fs.BoolVar(&o.siano.SourceZero, "siano-src0", false, "（調べる用・Siano）制御のメッセージを送り元 0 で送る（既定は 201）")
 	fs.BoolVar(&o.siano.Reload, "siano-reload", false, "（Siano）ファームがもう動いていても --firmware のファームに入れ替える")
-	fs.IntVar(&o.siano.StatsEx, "siano-stats-ex", 0, "（調べる用・Siano）1=GET_STATISTICS_EX、-1=GET_STATISTICS、0=版で選ぶ")
+	fs.IntVar(&o.siano.StatsEx, "siano-stats-ex", 0, "（調べる用・Siano）1=GET_STATISTICS_EX だけ、-1=GET_STATISTICS だけ、0=EX を先に試す")
+	fs.BoolVar(&o.siano.NoTSE, "siano-no-tse", false, "（調べる用・Siano）TS を出す前の TSE_ENABLE を送らない")
 	fs.Float64Var(&o.lockWait, "lock-wait", 5, "選局のあと、復調が固まるのを待つ秒数")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
