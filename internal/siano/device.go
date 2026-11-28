@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -217,12 +218,12 @@ func (d *Device) Init(fw func() (*Firmware, error)) error {
 		}
 	}
 	fmt.Fprintf(d.log, "siano: %v\n", v)
-	if v.ROM() || d.Opt.Reload {
+	if v.ROM() {
 		f, err := fw()
 		if err != nil {
 			return err
 		}
-		if err := d.download(f, !v.ROM()); err != nil {
+		if err := d.download(f); err != nil {
 			return fmt.Errorf("ファームを送れない: %w", err)
 		}
 		if v, err = d.ReadVersion(); err != nil {
@@ -232,6 +233,9 @@ func (d *Device) Init(fw func() (*Firmware, error)) error {
 		if v.ROM() {
 			return errors.New("ファームを送ったが動き出さない")
 		}
+	}
+	if strings.Contains(v.Label, "AES") {
+		fmt.Fprintln(d.log, "siano: 付属 CD のファーム（AES）が動いている。このファームは選局・復調はできても TS を出さない。機器を抜き差しして、sms1xxx-hcw-55xxx-isdbt-02.fw を渡す")
 	}
 	if !v.Supports(ModeISDBTBDA) && !v.Supports(ModeISDBT) {
 		return fmt.Errorf("ISDB-T ではないファーム（モード %d）が動いている。機器を抜き差ししてやり直す", v.FirmwareID)
@@ -250,18 +254,11 @@ func (d *Device) Init(fw func() (*Firmware, error)) error {
 	return nil
 }
 
-// download はファームを送って動かす（smscore_load_firmware_family2 と同じ）。
-// reload なら、動いているファームを入れ替える手順（SW_RELOAD）で送る。
-func (d *Device) download(fw *Firmware, reload bool) error {
-	addr := fw.Start
-	if reload {
-		if _, err := d.request(encode(msgSWReloadStartReq, 0), msgSWReloadStartRes, replyTimeout); err != nil {
-			return fmt.Errorf("入れ替えを始められない: %w", err)
-		}
-		addr = fw.reloadAddress()
-	}
-	fmt.Fprintf(d.log, "siano: firmware %d bytes to %#x (reload %v)\n", fw.Length, addr, reload)
-	for i, msg := range fw.downloadMessages(addr) {
+// download はファームを送って動かす（smscore_load_firmware_family2 の、ROM から始めるときと同じ）。
+// 動いているファームの入れ替え（SW_RELOAD）は、実機で試すと機器が応答しなくなったので使わない。
+func (d *Device) download(fw *Firmware) error {
+	fmt.Fprintf(d.log, "siano: firmware %d bytes to %#x\n", fw.Length, fw.Start)
+	for i, msg := range fw.downloadMessages(fw.Start) {
 		if _, err := d.request(msg, msgDataDownloadRes, replyTimeout); err != nil {
 			return fmt.Errorf("%d 個目: %w", i, err)
 		}
@@ -273,13 +270,6 @@ func (d *Device) download(fw *Firmware, reload bool) error {
 	if got, want := m.u32(0), fw.Sum(); got != want {
 		// smscore も確かめるだけで止めない。記録だけ残す
 		fmt.Fprintf(d.log, "siano: firmware checksum %#x (expected %#x)\n", got, want)
-	}
-	if reload {
-		if err := d.send(encode(msgSWReloadExecReq, 0)); err != nil {
-			return err
-		}
-		time.Sleep(400 * time.Millisecond)
-		return nil
 	}
 	// 入口・優先度 6・スタック 0x200・引数 0・タスク 4（smscore と同じ）
 	if _, err := d.request(encode(msgSWDownloadTriggerRq, 0, fw.Start, 6, 0x200, 0, 4), msgSWDownloadTriggerRs, replyTimeout); err != nil {
@@ -297,9 +287,7 @@ type Options struct {
 	Segment    uint32 // ISDBT_TUNE のセグメント番号
 	SourceZero bool   // BDA の制御の番号（201）ではなく 0 から送る
 	StatsEx    int    // 1 なら GET_STATISTICS_EX だけ、-1 なら GET_STATISTICS だけ、0 なら EX を先に試す
-	NoTSE      bool   // TSE_ENABLE を送らない
-	// Reload なら、ファームがもう動いていても入れ替える（別のファームを試すとき）
-	Reload bool
+	TSE        bool   // TS を流す前に TSE_ENABLE を送る
 }
 
 func (d *Device) src() uint8 {
@@ -327,21 +315,17 @@ func (d *Device) Tune(frequency uint32) error {
 }
 
 // AddPID は TS で通す PID を足す（0x2000 は全部）。
+// Windows の smsbda.sys と同じく返事は待たない（実機の ISDB-T のファームは ADD_PID_FILTER_RES を返さなかった）。
 func (d *Device) AddPID(pid uint16) error {
-	m, err := d.request(encode(msgAddPIDFilterReq, d.src(), uint32(pid)), msgAddPIDFilterRes, replyTimeout)
-	if err != nil {
+	if err := d.send(encode(msgAddPIDFilterReq, d.src(), uint32(pid))); err != nil {
 		return fmt.Errorf("PID %#x を足せない: %w", pid, err)
-	}
-	if r := m.u32(0); r != 0 {
-		return fmt.Errorf("PID %#x を足せない（返事 %#x）", pid, r)
 	}
 	return nil
 }
 
-// RemovePID は AddPID で足した PID を外す。
+// RemovePID は AddPID で足した PID を外す（返事は待たない）。
 func (d *Device) RemovePID(pid uint16) error {
-	_, err := d.request(encode(msgRemovePIDFilterReq, d.src(), uint32(pid)), msgRemovePIDFilterRes, replyTimeout)
-	return err
+	return d.send(encode(msgRemovePIDFilterReq, d.src(), uint32(pid)))
 }
 
 // Stats は受信の状態を読む。

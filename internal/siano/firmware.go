@@ -18,8 +18,14 @@ type Firmware struct {
 	Payload  []byte
 }
 
-// ISDB-T 用のファームの名前（Nova B。Linux の SMS_FW_ISDBT_NOVA_12MHZ_B0 と同じ）
-const FirmwareNameNovaB = "isdbt_nova_12mhz_b0.inp"
+// ISDB-T 用のファームの名前。
+// FirmwareName は linux-firmware に再配布可として入っている Hauppauge 向けの ISDB-T ファーム（"ISDBT 01.03.08.01"）で、
+// KDK-ONESEG-MINI/U2 の実機で TS が出たもの。
+// FirmwareNameNovaB は Linux の smsmdtv が Nova B の ISDB-T で探す名前（付属 CD 版の "ISDBT 02.00.44AES" は TS を出さなかった）。
+const (
+	FirmwareName      = "sms1xxx-hcw-55xxx-isdbt-02.fw"
+	FirmwareNameNovaB = "isdbt_nova_12mhz_b0.inp"
+)
 
 // LoadFirmware はファームのファイルを読む。
 func LoadFirmware(path string) (*Firmware, error) {
@@ -75,12 +81,4 @@ func (fw *Firmware) downloadMessages(addr uint32) [][]byte {
 		addr += uint32(n)
 	}
 	return msgs
-}
-
-// reloadAddress は、ファームが動いているところへ入れ替えるときの送り先（中身の 20 バイト目。smscore と同じ）。
-func (fw *Firmware) reloadAddress() uint32 {
-	if len(fw.Payload) < 24 {
-		return fw.Start
-	}
-	return binary.LittleEndian.Uint32(fw.Payload[20:])
 }

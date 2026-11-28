@@ -94,7 +94,7 @@ func parseArgs(name string, args []string, stderr io.Writer) (*options, error) {
 	var crystal, segment uint
 	fs.StringVar(&o.device, "device", "", "使う機器ファイル（/dev/bus/usb/BBB/DDD）。空なら --index で選ぶ")
 	fs.IntVar(&o.index, "index", -1, "対応機種を見つけた順（0 から）で選ぶ。-1 なら空いているもの")
-	fs.StringVar(&o.firmware, "firmware", "", "（Siano）ファームのファイル。空なら RECONESEG_FIRMWARE・/usr/local/lib/reconeseg・/lib/firmware の isdbt_nova_12mhz_b0.inp")
+	fs.StringVar(&o.firmware, "firmware", "", "（Siano）ファームのファイル。空なら RECONESEG_FIRMWARE、/usr/local/lib/reconeseg と /lib/firmware の sms1xxx-hcw-55xxx-isdbt-02.fw")
 	fs.StringVar(&pids, "pid", "all", "（Siano）通す PID。all（0x2000 で全部）・none（フィルターを足さない）・0x0,0x1fc8 のような並び")
 	fs.BoolVar(&o.stats, "stats", false, "終わりに TS のヘッダーを数えた結果（同期・TEI・連続カウンター・PID・PAT の TSID）を書く")
 	fs.BoolVar(&o.trace, "trace", false, "機器とのやり取り（TS 以外）を書く（調べる用）")
@@ -104,9 +104,8 @@ func parseArgs(name string, args []string, stderr io.Writer) (*options, error) {
 	fs.UintVar(&crystal, "siano-crystal", 0, "（調べる用・Siano）ISDBT_TUNE の水晶（Hz）。0 なら 12000000")
 	fs.UintVar(&segment, "siano-segment", 0, "（調べる用・Siano）ISDBT_TUNE のセグメント番号")
 	fs.BoolVar(&o.siano.SourceZero, "siano-src0", false, "（調べる用・Siano）制御のメッセージを送り元 0 で送る（既定は 201）")
-	fs.BoolVar(&o.siano.Reload, "siano-reload", false, "（Siano）ファームがもう動いていても --firmware のファームに入れ替える")
 	fs.IntVar(&o.siano.StatsEx, "siano-stats-ex", 0, "（調べる用・Siano）1=GET_STATISTICS_EX だけ、-1=GET_STATISTICS だけ、0=EX を先に試す")
-	fs.BoolVar(&o.siano.NoTSE, "siano-no-tse", false, "（調べる用・Siano）TS を出す前の TSE_ENABLE を送らない")
+	fs.BoolVar(&o.siano.TSE, "siano-tse", false, "（調べる用・Siano）TS を流す前に TSE_ENABLE を送る（Windows の smsbda.sys が送るもの）")
 	fs.Float64Var(&o.lockWait, "lock-wait", 5, "選局のあと、復調が固まるのを待つ秒数")
 	if err := fs.Parse(args); err != nil {
 		return nil, err

@@ -20,9 +20,7 @@ const (
 	msgInitDeviceReq       = 578
 	msgInitDeviceRes       = 579
 	msgAddPIDFilterReq     = 601
-	msgAddPIDFilterRes     = 602
 	msgRemovePIDFilterReq  = 603
-	msgRemovePIDFilterRes  = 604
 	msgGetStatisticsReq    = 615
 	msgGetStatisticsRes    = 616
 	msgGetStatisticsExReq  = 653
@@ -37,9 +35,6 @@ const (
 	msgGetVersionExReq     = 668
 	msgGetVersionExRes     = 669
 	msgDVBTBDAData         = 693
-	msgSWReloadStartReq    = 702
-	msgSWReloadStartRes    = 703
-	msgSWReloadExecReq     = 704
 	msgISDBTTuneReq        = 776
 	msgISDBTTuneRes        = 777
 	msgTransmissionInd     = 782

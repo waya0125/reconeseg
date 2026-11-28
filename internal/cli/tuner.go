@@ -135,8 +135,8 @@ func firmwarePaths(o *options) []string {
 		paths = append(paths, env)
 	}
 	return append(paths,
-		filepath.Join("/usr/local/lib/reconeseg", siano.FirmwareNameNovaB),
-		filepath.Join("/lib/firmware", siano.FirmwareNameNovaB),
+		filepath.Join("/usr/local/lib/reconeseg", siano.FirmwareName),
+		filepath.Join("/lib/firmware", siano.FirmwareName),
 	)
 }
 
@@ -156,8 +156,8 @@ func openSiano(path string, o *options, log io.Writer) (tuner, error) {
 			}
 			errs = append(errs, err)
 		}
-		return nil, fmt.Errorf("ファーム %s が読めない（付属 CD から取り出して --firmware で渡す）: %w",
-			siano.FirmwareNameNovaB, errors.Join(errs...))
+		return nil, fmt.Errorf("ファーム %s が読めない（linux-firmware から取って置くか、--firmware で渡す）: %w",
+			siano.FirmwareName, errors.Join(errs...))
 	}
 	if err := dev.Init(loadFW); err != nil {
 		dev.Close()
@@ -173,7 +173,7 @@ func (t *sianoTuner) Tune(ch int, o *options, log io.Writer) error {
 }
 
 func (t *sianoTuner) StartTS(o *options, log io.Writer) {
-	if !o.siano.NoTSE {
+	if o.siano.TSE {
 		if err := t.dev.EnableTS(); err != nil {
 			fmt.Fprintf(log, "siano: TSE_ENABLE: %v\n", err)
 		}

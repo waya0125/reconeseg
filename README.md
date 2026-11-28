@@ -8,7 +8,7 @@ cgo・libusb を使わず、Linux の usbfs に直接話す 1 つのバイナリ
 
 | 機器 | USB ID | 中身 | 状態 |
 |---|---|---|---|
-| KEIAN KDK-ONESEG-MINI/U2 | `187f:0201` | Siano SMS1xxx（Nova B）。付属ドライバーは BDA（`smsbda.sys`） | 実装済み・実機確認中 |
+| KEIAN KDK-ONESEG-MINI/U2 | `187f:0201` | Siano SMS1100（Nova B1）。付属ドライバーは BDA（`smsbda.sys`） | 使える（2026-11-28、19ch で 30 秒・約 389 kb/s を確認） |
 | ヒロ・コーポレーション UOT-100 | `10c4:2030` | SEAGRAND 製。Silicon Labs C8051F 系 + USBXpress（`SiUSBXp`）、受信部は HDMB-T100A/T100L・HJ1100T | 制御の手順を調査中 |
 | I-O DATA GV-SC200 | `04bb:051d` | 独自のバルク素通しドライバー（`GVSC200.sys`）。選局は SEG CLIP（`OneSegPc.exe`）が行う | 制御の手順を調査中 |
 
@@ -20,16 +20,29 @@ cgo・libusb を使わず、Linux の usbfs に直接話す 1 つのバイナリ
 
 ## 必要なもの
 
-- KDK-ONESEG-MINI/U2: 付属 CD にある ISDB-T 用のファーム `isdbt_nova_12mhz_b0.inp`（104,124 バイト）。  
-  メーカーの著作物なので、このリポジトリには含めていません。  
+- KDK-ONESEG-MINI/U2: Siano の ISDB-T 用ファーム `sms1xxx-hcw-55xxx-isdbt-02.fw`（70,472 バイト、`ISDBT 01.03.08.01`）。  
+  [linux-firmware](https://gitlab.com/kernel-firmware/linux-firmware) に再配布可（`LICENCE.siano`）として入っています
+  （2026-11-28 時点で main ブランチにあり、sha256 は `6baf6e87f3f845ea7678d664cb03e83579f6e95517ac1ad00eaaf6792e99f37b`）。
+  ディストリビューションの linux-firmware パッケージで `/lib/firmware` に入っていることもあります（圧縮されている場合は展開して置きます）。
   次のどれかに置くか、`--firmware` で渡します。
   - 環境変数 `RECONESEG_FIRMWARE` に書いた場所
-  - `/usr/local/lib/reconeseg/isdbt_nova_12mhz_b0.inp`
-  - `/lib/firmware/isdbt_nova_12mhz_b0.inp`
+  - `/usr/local/lib/reconeseg/sms1xxx-hcw-55xxx-isdbt-02.fw`
+  - `/lib/firmware/sms1xxx-hcw-55xxx-isdbt-02.fw`
 
-  なお `/lib/firmware` に置くと、カーネルの `smsusb` が機器を取るようになります。
-  reconeseg は開くときに `smsusb` を外してから使いますが、DVB の機器として使わないなら
-  `/usr/local/lib/reconeseg` に置くか、`smsusb` を blacklist する方が素直です。
+  **付属 CD のファーム（`isdbt_nova_12mhz_b0.inp`、`ISDBT 02.00.44AES`）は使えません。**
+  選局と復調（SNR 18〜27 dB）まではできますが、TS を 1 つも出しませんでした。
+  古い記事（[OneSeg24forLinux の Siano 導入記事](https://www.eonet.ne.jp/~y-katow/OneSeg24forLinux-Siano-UbuntuServer12.04LTS.html)）にも同じことが書かれています。
+
+  ファームは機器の電源が入っている間は残ります。別のファームに替えるときは、機器を抜き差ししてください
+  （動いているファームの入れ替えは、試すと機器が応答しなくなったので reconeseg ではやりません）。
+
+  なお `/lib/firmware/isdbt_nova_12mhz_b0.inp` があると、カーネルの `smsusb` が機器を取って CD 版などのファームを入れてしまいます。
+  reconeseg は開くときに `smsusb` を外しますが、ファームが入ったあとでは替えられないので、`smsusb` を blacklist しておくのが確実です。
+
+  ```text
+  # /etc/modprobe.d/reconeseg.conf
+  blacklist smsusb
+  ```
 
 ## ビルド
 
@@ -72,8 +85,9 @@ reconeseg [オプション] チャンネル 秒 出力先
 |---|---|
 | `--device /dev/bus/usb/BBB/DDD` | 使う機器を直接選ぶ |
 | `--index N` | 対応機種を見つけた順（0 から）で選ぶ。既定の `-1` は空いているもの |
-| `--firmware FILE` | （Siano）ファームのファイル |
+| `--firmware FILE` | （Siano）ファームのファイル（ROM のままのときだけ使う） |
 | `--pid all\|none\|0x0,0x1fc8,...` | （Siano）チップの PID フィルターに足す PID。既定の `all` は全部を通す `0x2000` |
+| `--trace` | 機器とのやり取り（TS 以外）を書く（調べる用） |
 | `--lock-wait 秒` | 選局のあと、復調が固まるのを待つ長さ（既定 5 秒） |
 | `--stats` | 終わりに TS のヘッダーを数えた結果を書く |
 
@@ -89,7 +103,15 @@ reconeseg --stats 27 30 test.ts
 2. `GET_VERSION_EX` で版を読み、ROM のままならファームを 240 バイトずつ `DATA_DOWNLOAD` で送り、`DATA_VALIDITY`・`SWDOWNLOAD_TRIGGER` で動かす
 3. `INIT_DEVICE` で ISDB-T（BDA）のモードにする
 4. `ISDBT_TUNE`（チャンネルの中心周波数、1 セグメント、水晶 12 MHz、セグメント 0）で選ぶ
-5. `ADD_PID_FILTER` で通す PID を足す
-6. `DVBT_BDA_DATA` で届く中身が TS
+5. `GET_STATISTICS_EX` で復調のロックと SNR・RSSI を見る（ROM の版が古くても、ISDB-T のファームはこちらに正しく答える）
+6. `ADD_PID_FILTER` で通す PID を足す（返事は来ない。Windows のドライバーも待っていない）
+7. `DVBT_BDA_DATA` で届く中身が TS（188 バイトの区切りにそろえて書き出す）
+
+## 確認した結果（2026-11-28、KDK-ONESEG-MINI/U2、19ch）
+
+| ファーム | 結果 |
+|---|---|
+| 付属 CD の `isdbt_nova_12mhz_b0.inp`（`ISDBT 02.00.44AES`） | 復調はロックするが TS 0 バイト（`TSE_ENABLE` を送っても同じ） |
+| linux-firmware の `sms1xxx-hcw-55xxx-isdbt-02.fw`（`ISDBT 01.03.08.01`） | 30 秒で 1,660,604 バイト、約 389 kb/s。H.264 320x180 15fps・AAC 48kHz |
 
 手順と値は Linux の `drivers/media/common/siano`・`drivers/media/usb/siano` を読んで調べました（コードは書き下ろし）。

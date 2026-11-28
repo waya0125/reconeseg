@@ -74,3 +74,26 @@ func TestAligner(t *testing.T) {
 		}
 	}
 }
+
+func TestAlignerMidGap(t *testing.T) {
+	// 2 個目のパケットの途中が 50 バイト欠けた
+	var stream []byte
+	stream = append(stream, packet(0)...)
+	stream = append(stream, packet(1)[:100]...)
+	for i := 2; i < 5; i++ {
+		stream = append(stream, packet(byte(i))...)
+	}
+	a := &aligner{}
+	out := a.feed(stream)
+	if len(out) != 4*packetSize {
+		t.Fatalf("%d バイト（4 パケットのはず）", len(out))
+	}
+	for i := 0; i < len(out); i += packetSize {
+		if out[i] != 0x47 {
+			t.Fatalf("%d バイト目が同期バイトでない", i)
+		}
+	}
+	if out[packetSize+3] != 2 {
+		t.Fatalf("欠けたパケットのあとが 2 番でない: %d", out[packetSize+3])
+	}
+}

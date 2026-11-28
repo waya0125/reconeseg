@@ -133,19 +133,21 @@ const packetSize = 188
 func (a *aligner) feed(chunk []byte) []byte {
 	buf := append(a.rest, chunk...)
 	a.rest = nil
+	out := make([]byte, 0, len(buf))
 	i := 0
-	// 先頭が同期バイトで、次のパケットの頭も同期バイト（届いていれば）になる所を探す
-	for i < len(buf) {
-		if buf[i] == 0x47 && (i+packetSize >= len(buf) || buf[i+packetSize] == 0x47) {
-			break
+	for i+packetSize <= len(buf) {
+		// パケットの頭が同期バイトで、次のパケットの頭も同期バイト（届いていれば）なら 1 パケット出す。
+		// 途中で区切りがずれても（転送の欠けなど）、そこから探し直す
+		if buf[i] == 0x47 && (i+2*packetSize > len(buf) || buf[i+packetSize] == 0x47) {
+			out = append(out, buf[i:i+packetSize]...)
+			i += packetSize
+			continue
 		}
 		i++
+		a.skipped++
 	}
-	a.skipped += i
-	buf = buf[i:]
-	n := len(buf) / packetSize * packetSize
-	if n < len(buf) {
-		a.rest = append([]byte(nil), buf[n:]...)
+	if i < len(buf) {
+		a.rest = append([]byte(nil), buf[i:]...)
 	}
-	return buf[:n]
+	return out
 }
