@@ -1,0 +1,10 @@
+# ライセンス
+
+このリポジトリのコードは、すべて waya0125 が書いたもので、MIT ライセンスです（全文は `LICENSES/MIT.txt`）。
+`internal/usbfs/`・`internal/tscheck/` は、同じ作者の [recfriio](https://github.com/waya0125/recfriio)（MIT）から持ってきたものです。
+
+Siano の手順と値（メッセージの番号、ファームの送り方、ISDB-T の選局、統計の並び）は、
+Linux の `drivers/media/common/siano`・`drivers/media/usb/siano`（GPL-2.0）を読んで調べたものです。
+コードは書き下ろしで、Linux のコードは含みません。
+
+メーカーのドライバー・ファームウェアは、このリポジトリに含みません。

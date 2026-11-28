@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 waya0125
+
+package siano
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/waya0125/reconeseg/internal/usbfs"
+)
+
+const (
+	epIn  = 0x81
+	epOut = 0x02
+	// smsusb と同じく 1 転送 8 KiB（USB2_BUFFER_SIZE）を 10 個
+	urbSize  = 0x2000
+	urbCount = 10
+
+	sendTimeoutMS = 1000
+	replyTimeout  = 3 * time.Second
+)
+
+// Signal は機器から届いた受信の知らせ。
+type Signal int32
+
+const (
+	SignalUnknown Signal = iota
+	SignalDetected
+	SignalLost
+)
+
+// Device は開いた Siano の機器。
+type Device struct {
+	USB       *usbfs.Device
+	stream    *usbfs.Stream
+	alignment int
+	log       io.Writer
+	version   Version
+
+	replies chan Message
+	ts      chan []byte
+	pumped  chan struct{}
+
+	signal atomic.Int32
+
+	mu sync.Mutex // 要求を 1 つずつにする
+
+	// 数え（Close のあとで読む）
+	BadMessages int // 読めなかった受信
+	DroppedTS   int // TS の受け取りが遅れて捨てた数
+	Others      int // 待っていない返事・知らせ
+}
+
+// Open は usbfs の機器ファイルを開き、受信を始める。ファームはまだ送らない（Init で送る）。
+func Open(path string, log io.Writer) (*Device, error) {
+	maxp, err := usbfs.MaxPacketSize(path, epIn)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if maxp <= headerSize {
+		return nil, fmt.Errorf("%s: IN の最大パケット長 %d が小さすぎる", path, maxp)
+	}
+	u, err := usbfs.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	// smsusb がつながっていたら外す（ファームが /lib/firmware にあると smsusb が取ってしまう）
+	if err := u.DisconnectDriver(0); err != nil {
+		fmt.Fprintln(log, err)
+	}
+	if err := u.Claim(0); err != nil {
+		u.Close()
+		return nil, err
+	}
+	_ = u.ClearHalt(epIn)
+	_ = u.ClearHalt(epOut)
+	d := &Device{
+		USB: u, alignment: maxp - headerSize, log: log,
+		replies: make(chan Message, 64),
+		ts:      make(chan []byte, 512),
+		pumped:  make(chan struct{}),
+	}
+	d.stream, err = u.StartStream(epIn, urbCount, urbSize, 1024)
+	if err != nil {
+		u.Close()
+		return nil, err
+	}
+	go d.pump()
+	return d, nil
+}
+
+// pump は IN に届いたものを、TS と返事に分ける。
+func (d *Device) pump() {
+	defer close(d.pumped)
+	defer close(d.ts)
+	for chunk := range d.stream.Chunks {
+		if len(chunk) == 0 {
+			continue
+		}
+		m, err := parseMessage(chunk, d.alignment)
+		if err != nil {
+			d.BadMessages++
+			continue
+		}
+		switch m.Type {
+		case msgDVBTBDAData:
+			select {
+			case d.ts <- m.Payload:
+			default:
+				d.DroppedTS++
+			}
+			continue
+		case msgSignalDetectedInd:
+			d.signal.Store(int32(SignalDetected))
+		case msgNoSignalInd:
+			d.signal.Store(int32(SignalLost))
+		}
+		select {
+		case d.replies <- m:
+		default:
+			d.Others++
+		}
+	}
+}
+
+// TS は、受けた TS の中身（MSG_SMS_DVBT_BDA_DATA の中身）を流す。機器が止まると閉じる。
+func (d *Device) TS() <-chan []byte { return d.ts }
+
+// Signal は最後に届いた受信の知らせ。
+func (d *Device) Signal() Signal { return Signal(d.signal.Load()) }
+
+// Version は Init で読んだ版。
+func (d *Device) Version() Version { return d.version }
+
+// request は msg を送り、want の返事を待つ。
+func (d *Device) request(msg []byte, want uint16, timeout time.Duration) (Message, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	// 前の要求の遅れた返事を捨てる
+	for drained := false; !drained; {
+		select {
+		case <-d.replies:
+		default:
+			drained = true
+		}
+	}
+	if _, err := d.USB.Bulk(epOut, msg, sendTimeoutMS); err != nil {
+		return Message{}, err
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case m := <-d.replies:
+			if m.Type == want {
+				return m, nil
+			}
+			d.Others++
+		case <-d.pumped:
+			return Message{}, errors.New("機器からの受信が止まった（抜かれた？）")
+		case <-timer.C:
+			return Message{}, fmt.Errorf("返事 %d が %v のうちに来ない", want, timeout)
+		}
+	}
+}
+
+// send は返事を待たずに送る。
+func (d *Device) send(msg []byte) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.USB.Bulk(epOut, msg, sendTimeoutMS)
+	return err
+}
+
+// ReadVersion は MSG_SMS_GET_VERSION_EX_REQ で版を読む。
+func (d *Device) ReadVersion() (Version, error) {
+	m, err := d.request(encode(msgGetVersionExReq, 0), msgGetVersionExRes, replyTimeout)
+	if err != nil {
+		return Version{}, err
+	}
+	return parseVersion(m.Payload)
+}
+
+// Init は、ファームが無ければ fw を送り、ISDB-T（BDA）のモードにする。
+// fw は、ファームがもう動いているときは使わない（nil でもよい）。
+func (d *Device) Init(fw func() (*Firmware, error)) error {
+	v, err := d.ReadVersion()
+	if err != nil {
+		// 眠りから戻る途中などで 1 回目は返らないことがある（smscore と同じく 1 回だけやり直す）
+		time.Sleep(time.Second)
+		if v, err = d.ReadVersion(); err != nil {
+			return fmt.Errorf("版を読めない: %w", err)
+		}
+	}
+	fmt.Fprintf(d.log, "siano: %v\n", v)
+	if v.ROM() {
+		f, err := fw()
+		if err != nil {
+			return err
+		}
+		if err := d.download(f); err != nil {
+			return fmt.Errorf("ファームを送れない: %w", err)
+		}
+		if v, err = d.ReadVersion(); err != nil {
+			return fmt.Errorf("ファームを送ったあと版を読めない: %w", err)
+		}
+		fmt.Fprintf(d.log, "siano: %v\n", v)
+		if v.ROM() {
+			return errors.New("ファームを送ったが動き出さない")
+		}
+	}
+	if !v.Supports(ModeISDBTBDA) && !v.Supports(ModeISDBT) {
+		return fmt.Errorf("ISDB-T ではないファーム（モード %d）が動いている。機器を抜き差ししてやり直す", v.FirmwareID)
+	}
+	d.version = v
+	mode := ModeISDBTBDA
+	if !v.Supports(ModeISDBTBDA) {
+		mode = ModeISDBT
+	}
+	if _, err := d.request(encode(msgInitDeviceReq, 0, uint32(mode)), msgInitDeviceRes, replyTimeout); err != nil {
+		return fmt.Errorf("モード %d にできない: %w", mode, err)
+	}
+	return nil
+}
+
+// download はファームを送って動かす（smscore_load_firmware_family2 の、ROM から始めるとき）。
+func (d *Device) download(fw *Firmware) error {
+	fmt.Fprintf(d.log, "siano: firmware %d bytes to %#x\n", fw.Length, fw.Start)
+	for i, msg := range fw.downloadMessages() {
+		if _, err := d.request(msg, msgDataDownloadRes, replyTimeout); err != nil {
+			return fmt.Errorf("%d 個目: %w", i, err)
+		}
+	}
+	m, err := d.request(encode(msgDataValidityReq, 0, fw.Start, fw.Length, 0), msgDataValidityRes, replyTimeout)
+	if err != nil {
+		return err
+	}
+	if got, want := m.u32(0), fw.Sum(); got != want {
+		// smscore も確かめるだけで止めない。記録だけ残す
+		fmt.Fprintf(d.log, "siano: firmware checksum %#x (expected %#x)\n", got, want)
+	}
+	// 入口・優先度 6・スタック 0x200・引数 0・タスク 4（smscore と同じ）
+	if _, err := d.request(encode(msgSWDownloadTriggerRq, 0, fw.Start, 6, 0x200, 0, 4), msgSWDownloadTriggerRs, replyTimeout); err != nil {
+		return err
+	}
+	time.Sleep(400 * time.Millisecond)
+	return nil
+}
+
+// Tune は ISDB-T の 1 セグメントを、frequency（Hz、チャンネルの中心）で選ぶ。
+func (d *Device) Tune(frequency uint32) error {
+	d.signal.Store(int32(SignalUnknown))
+	msg := encode(msgISDBTTuneReq, bdaControlMsgID, frequency, bwISDBT1Seg, crystalHz, 0)
+	if _, err := d.request(msg, msgISDBTTuneRes, replyTimeout); err != nil {
+		return fmt.Errorf("%d Hz を選べない: %w", frequency, err)
+	}
+	return nil
+}
+
+// AddPID は TS で通す PID を足す（0x2000 は全部）。
+func (d *Device) AddPID(pid uint16) error {
+	m, err := d.request(encode(msgAddPIDFilterReq, bdaControlMsgID, uint32(pid)), msgAddPIDFilterRes, replyTimeout)
+	if err != nil {
+		return fmt.Errorf("PID %#x を足せない: %w", pid, err)
+	}
+	if r := m.u32(0); r != 0 {
+		return fmt.Errorf("PID %#x を足せない（返事 %#x）", pid, r)
+	}
+	return nil
+}
+
+// RemovePID は AddPID で足した PID を外す。
+func (d *Device) RemovePID(pid uint16) error {
+	_, err := d.request(encode(msgRemovePIDFilterReq, bdaControlMsgID, uint32(pid)), msgRemovePIDFilterRes, replyTimeout)
+	return err
+}
+
+// Stats は受信の状態を読む。
+func (d *Device) Stats() (Stats, error) {
+	if d.version.FWVersion() >= 0x800 {
+		m, err := d.request(encode(msgGetStatisticsExReq, bdaControlMsgID), msgGetStatisticsExRes, replyTimeout)
+		if err != nil {
+			return Stats{}, err
+		}
+		// 頭の 4 バイトは要求の結果
+		if len(m.Payload) < 4 {
+			return Stats{}, errors.New("統計の返事が短すぎる")
+		}
+		return parseStats(m.Payload[4:])
+	}
+	m, err := d.request(encode(msgGetStatisticsReq, bdaControlMsgID), msgGetStatisticsRes, replyTimeout)
+	if err != nil {
+		return Stats{}, err
+	}
+	return parseStats(m.Payload)
+}
+
+// Close は受信を止めて機器を閉じる。
+func (d *Device) Close() error {
+	d.stream.Stop()
+	<-d.pumped
+	if d.stream.Dropped > 0 || d.stream.Errors > 0 {
+		fmt.Fprintf(d.log, "USB: dropped %d chunks, %d failed transfers (last: %v)\n",
+			d.stream.Dropped, d.stream.Errors, d.stream.LastError)
+	}
+	return d.USB.Close()
+}
