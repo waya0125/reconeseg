@@ -19,6 +19,7 @@ type options struct {
 	firmware string
 	pids     []uint16
 	stats    bool
+	trace    bool
 	lockWait float64
 
 	channel  int
@@ -91,6 +92,7 @@ func parseArgs(name string, args []string, stderr io.Writer) (*options, error) {
 	fs.StringVar(&o.firmware, "firmware", "", "（Siano）ファームのファイル。空なら RECONESEG_FIRMWARE・/usr/local/lib/reconeseg・/lib/firmware の isdbt_nova_12mhz_b0.inp")
 	fs.StringVar(&pids, "pid", "all", "（Siano）通す PID。all（0x2000 で全部）・none（フィルターを足さない）・0x0,0x1fc8 のような並び")
 	fs.BoolVar(&o.stats, "stats", false, "終わりに TS のヘッダーを数えた結果（同期・TEI・連続カウンター・PID・PAT の TSID）を書く")
+	fs.BoolVar(&o.trace, "trace", false, "機器とのやり取り（TS 以外）を書く（調べる用）")
 	fs.Float64Var(&o.lockWait, "lock-wait", 5, "選局のあと、復調が固まるのを待つ秒数")
 	if err := fs.Parse(args); err != nil {
 		return nil, err

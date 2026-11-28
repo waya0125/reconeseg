@@ -45,6 +45,7 @@ func run(o *options, log io.Writer) error {
 	}
 	fmt.Fprintf(log, "channel: %d (%d Hz)\n", o.channel, frequency(o.channel))
 	waitLock(t, time.Duration(o.lockWait*float64(time.Second)), log)
+	t.StartTS(o, log)
 
 	var out io.Writer = os.Stdout
 	if o.output != "-" {

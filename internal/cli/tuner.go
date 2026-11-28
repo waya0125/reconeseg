@@ -20,6 +20,8 @@ import (
 type tuner interface {
 	Path() string
 	Tune(ch int, o *options, log io.Writer) error
+	// StartTS は、選局して復調を待ったあと、TS を流し始める（Siano では PID フィルターを足す）
+	StartTS(o *options, log io.Writer)
 	// Signal は受信の状態を 1 行で返す。locked は復調が固まったか
 	Signal() (text string, locked bool, err error)
 	TS() <-chan []byte
@@ -139,7 +141,7 @@ func firmwarePaths(o *options) []string {
 }
 
 func openSiano(path string, o *options, log io.Writer) (tuner, error) {
-	dev, err := siano.Open(path, log)
+	dev, err := siano.Open(path, log, o.trace)
 	if err != nil {
 		return nil, err
 	}
@@ -166,9 +168,11 @@ func openSiano(path string, o *options, log io.Writer) (tuner, error) {
 func (t *sianoTuner) Path() string { return t.dev.USB.Path() }
 
 func (t *sianoTuner) Tune(ch int, o *options, log io.Writer) error {
-	if err := t.dev.Tune(frequency(ch)); err != nil {
-		return err
-	}
+	return t.dev.Tune(frequency(ch))
+}
+
+func (t *sianoTuner) StartTS(o *options, log io.Writer) {
+	// 選局の直後は機器が INTERFACE_LOCK/UNLOCK を出していて、その間の要求は返事が来ないことがあるので、復調を待ったあとに足す
 	for _, pid := range o.pids {
 		if err := t.dev.AddPID(pid); err != nil {
 			fmt.Fprintln(log, err)
@@ -176,7 +180,6 @@ func (t *sianoTuner) Tune(ch int, o *options, log io.Writer) error {
 		}
 		t.pids = append(t.pids, pid)
 	}
-	return nil
 }
 
 func (t *sianoTuner) Signal() (string, bool, error) {

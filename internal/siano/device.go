@@ -4,6 +4,7 @@
 package siano
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -48,6 +49,9 @@ type Device struct {
 
 	signal atomic.Int32
 
+	// trace が true なら、送ったメッセージと受けた返事・知らせ（TS 以外）を log に書く
+	trace bool
+
 	mu sync.Mutex // 要求を 1 つずつにする
 
 	// 数え（Close のあとで読む）
@@ -57,7 +61,8 @@ type Device struct {
 }
 
 // Open は usbfs の機器ファイルを開き、受信を始める。ファームはまだ送らない（Init で送る）。
-func Open(path string, log io.Writer) (*Device, error) {
+// trace なら、やり取りしたメッセージ（TS とファームの中身以外）を log に書く。
+func Open(path string, log io.Writer, trace bool) (*Device, error) {
 	maxp, err := usbfs.MaxPacketSize(path, epIn)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -80,7 +85,7 @@ func Open(path string, log io.Writer) (*Device, error) {
 	_ = u.ClearHalt(epIn)
 	_ = u.ClearHalt(epOut)
 	d := &Device{
-		USB: u, alignment: maxp - headerSize, log: log,
+		USB: u, alignment: maxp - headerSize, log: log, trace: trace,
 		replies: make(chan Message, 64),
 		ts:      make(chan []byte, 512),
 		pumped:  make(chan struct{}),
@@ -120,6 +125,9 @@ func (d *Device) pump() {
 		case msgNoSignalInd:
 			d.signal.Store(int32(SignalLost))
 		}
+		if d.trace {
+			fmt.Fprintf(d.log, "siano: rx %d (%d bytes)\n", m.Type, len(m.Payload))
+		}
 		select {
 		case d.replies <- m:
 		default:
@@ -149,6 +157,7 @@ func (d *Device) request(msg []byte, want uint16, timeout time.Duration) (Messag
 			drained = true
 		}
 	}
+	d.traceTx(msg)
 	if _, err := d.USB.Bulk(epOut, msg, sendTimeoutMS); err != nil {
 		return Message{}, err
 	}
@@ -173,8 +182,15 @@ func (d *Device) request(msg []byte, want uint16, timeout time.Duration) (Messag
 func (d *Device) send(msg []byte) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.traceTx(msg)
 	_, err := d.USB.Bulk(epOut, msg, sendTimeoutMS)
 	return err
+}
+
+func (d *Device) traceTx(msg []byte) {
+	if d.trace && len(msg) >= headerSize && binary.LittleEndian.Uint16(msg) != msgDataDownloadReq {
+		fmt.Fprintf(d.log, "siano: tx %d % x\n", binary.LittleEndian.Uint16(msg), msg[headerSize:])
+	}
 }
 
 // ReadVersion は MSG_SMS_GET_VERSION_EX_REQ で版を読む。
