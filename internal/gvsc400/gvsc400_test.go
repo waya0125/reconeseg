@@ -13,9 +13,9 @@ import (
 )
 
 type fakeBotBus struct {
-	cbws     [][]byte
-	inQueue  [][]byte
-	lastTag  uint32
+	cbws    [][]byte
+	inQueue [][]byte
+	lastTag uint32
 }
 
 func (b *fakeBotBus) Bulk(ep uint8, data []byte, _ uint32) (int, error) {
