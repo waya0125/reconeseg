@@ -7,11 +7,13 @@ import (
 	"bytes"
 	"testing"
 	"time"
+
+	"github.com/waya0125/reconeseg/internal/iodata"
 )
 
 type fakeBus struct {
 	writes [][]byte
-	reply  byte
+	reply  []byte
 }
 
 func (b *fakeBus) Bulk(ep uint8, data []byte, _ uint32) (int, error) {
@@ -19,8 +21,31 @@ func (b *fakeBus) Bulk(ep uint8, data []byte, _ uint32) (int, error) {
 		b.writes = append(b.writes, append([]byte(nil), data...))
 		return len(data), nil
 	}
-	data[0] = b.reply
-	return 1, nil
+	n := copy(data, b.reply)
+	return n, nil
+}
+
+func TestAuthenticate(t *testing.T) {
+	b := &fakeBus{reply: []byte{0xb2, 0xbf, 0x4c, 0x5d}}
+	c := &Ctrl{Bus: b}
+	blk, err := c.Authenticate(iodata.DefaultSessionStdKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blk == nil {
+		t.Fatal("nil cipher block")
+	}
+	if len(b.writes) != 2 {
+		t.Fatalf("writes = %d, want 2", len(b.writes))
+	}
+	if !bytes.Equal(b.writes[0], []byte{0x50}) {
+		t.Errorf("cmd0 = %x, want 50", b.writes[0])
+	}
+	_, wantResp := iodata.DeriveAuthResponseBytes([]byte{0xb2, 0xbf, 0x4c, 0x5d}, true, iodata.DefaultSessionStdKey)
+	wantCmd51 := append([]byte{0x51}, wantResp[:]...)
+	if !bytes.Equal(b.writes[1], wantCmd51) {
+		t.Errorf("cmd51 = %x, want %x", b.writes[1], wantCmd51)
+	}
 }
 
 func TestInit(t *testing.T) {
@@ -63,7 +88,7 @@ func TestTune(t *testing.T) {
 }
 
 func TestReadDemod(t *testing.T) {
-	b := &fakeBus{reply: 0xa7}
+	b := &fakeBus{reply: []byte{0xa7}}
 	c := &Ctrl{Bus: b}
 	v, err := c.ReadDemod(RegLevel)
 	if err != nil || v != 0xa7 {

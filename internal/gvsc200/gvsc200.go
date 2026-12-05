@@ -3,28 +3,27 @@
 
 // Package gvsc200 は I-O DATA GV-SC200（04bb:051d）を usbfs で動かす。
 //
-// 手順は Windows のアプリと GVSC200.sys の調べから起こした。
-// 2026-11-28 時点で、初期化と選局の書き込みは実機で通り、チューナーの AGC（reg 0x36）は動くが、
-// 復調のロック（reg 0x32）と TS の受信はまだ確かめられていない。
-//
-// 付属アプリは初期化の前に、機器と暗号の鍵を交換している（USBIDReq：命令 0x50 で 4 バイトを受ける →
-// ExEncKey：鍵を作る → SendKey：命令 0x51 で 8 バイトを送る）。これは機器の保護の仕組みなので、
-// reconeseg では実装しない。そのため reconeseg からは GV-SC200 を使えないようにしている（このパッケージは調査の記録として残す）。
+// EP 0x01（OUT）/ 0x82（IN）で認証（0x50 → 0x51）と I2C 制御を行い、
+// EP 0x84（IN）から受けた暗号化 TS を internal/iodata で DES-ECB 復号する。
+// GV-SC200 の 0x51 は USB 通電後の初回のみ鍵を保持する仕様のため、固定セッション鍵を使う。
 package gvsc200
 
 import (
+	"crypto/cipher"
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
+	"github.com/waya0125/reconeseg/internal/iodata"
 	"github.com/waya0125/reconeseg/internal/usbfs"
 )
 
 const (
 	epCmd   = 0x01 // 命令
-	epReply = 0x82 // 読み出しの返事（1 バイト）
-	epTS    = 0x84 // TS
+	epReply = 0x82 // 読み出しの返事
+	epTS    = 0x84 // 暗号化 TS
 
 	addrDemod = 0x77
 	addrTuner = 0x60
@@ -84,6 +83,30 @@ func (c *Ctrl) write(cmd []byte) error {
 	return nil
 }
 
+// Authenticate は命令 0x50 で 4 バイトの USB-ID（ビッグエンディアン）を読み、
+// internal/iodata で導出した暗号化セッション鍵を命令 0x51 で送る。
+func (c *Ctrl) Authenticate(sessionStdKey [8]byte) (cipher.Block, error) {
+	if err := c.write([]byte{0x50}); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 64)
+	n, err := c.Bus.Bulk(epReply, buf, timeoutMS)
+	if err != nil {
+		return nil, err
+	}
+	if n < 4 {
+		return nil, fmt.Errorf("gvsc200: 命令 0x50 の返事が短い（%d バイト）", n)
+	}
+	_, resp := iodata.DeriveAuthResponseBytes(buf[:4], true, sessionStdKey)
+	cmd51 := make([]byte, 9)
+	cmd51[0] = 0x51
+	copy(cmd51[1:], resp[:])
+	if err := c.write(cmd51); err != nil {
+		return nil, err
+	}
+	return iodata.NewSessionCipher(sessionStdKey)
+}
+
 // WriteDemod は復調のレジスタに書く: 12 77 02 RR VV。
 func (c *Ctrl) WriteDemod(reg, val byte) error {
 	return c.write([]byte{0x12, addrDemod, 0x02, reg, val})
@@ -128,7 +151,7 @@ func (c *Ctrl) Init() error {
 	if err := c.WriteDemod(0x01, 0x02); err != nil {
 		return err
 	}
-	c.sleep(2 * time.Millisecond)
+	c.sleep(5 * time.Millisecond)
 	for reg, val := range tunerInit {
 		if err := c.WriteTuner(byte(reg), val); err != nil {
 			return err
@@ -158,20 +181,21 @@ func (c *Ctrl) Tune(ch int) error {
 	return c.WriteDemod(0x01, 0x02)
 }
 
-// Locked は reg 0x32 の値が復調のロックを表すか。
-// アプリ（OneSegPc.exe の 0x549230）は 0x0a を「受信」（1）、3〜9 を途中の段階（0x0d〜0x13）、それ以外を「未受信」（2）としている。
-// UOT-100（同じ系統の復調）と同じく 0x0a がロック。
+// Locked は reg 0x32 の値が復調のロックを表すか（0x0a がロック）。
 func Locked(v byte) bool { return v == 0x0a }
 
 // Device は開いた GV-SC200。
 type Device struct {
 	Ctrl
 	USB    *usbfs.Device
+	cipher cipher.Block
 	stream *usbfs.Stream
+	tsCh   chan []byte
+	wg     sync.WaitGroup
 	log    io.Writer
 }
 
-// Open は機器を開いて初期化する。TS は StartTS で受け始める。
+// Open は機器を開いて認証・初期化する。TS は StartTS で受け始める。
 func Open(path string, log io.Writer) (*Device, error) {
 	u, err := usbfs.Open(path)
 	if err != nil {
@@ -188,6 +212,12 @@ func Open(path string, log io.Writer) (*Device, error) {
 		_ = u.ClearHalt(ep)
 	}
 	d := &Device{Ctrl: Ctrl{Bus: u}, USB: u, log: log}
+	blk, err := d.Authenticate(iodata.DefaultSessionStdKey)
+	if err != nil {
+		u.Close()
+		return nil, fmt.Errorf("%s: 認証できない: %w", path, err)
+	}
+	d.cipher = blk
 	if err := d.Init(); err != nil {
 		u.Close()
 		return nil, fmt.Errorf("%s: 初期化できない: %w", path, err)
@@ -195,7 +225,7 @@ func Open(path string, log io.Writer) (*Device, error) {
 	return d, nil
 }
 
-// StartTS は TS の受信を始める（専用の開始の命令は無く、EP4 IN を読み続けるだけ）。
+// StartTS は EP 0x84 から暗号化 TS を受信し、188 バイト単位で復号して TS() へ流す。
 func (d *Device) StartTS() error {
 	if d.stream != nil {
 		return nil
@@ -205,15 +235,48 @@ func (d *Device) StartTS() error {
 		return err
 	}
 	d.stream = s
+	d.tsCh = make(chan []byte, 256)
+	d.wg.Add(1)
+	go d.decryptLoop()
 	return nil
 }
 
-// TS は受けた TS を流す。StartTS の前は nil。
-func (d *Device) TS() <-chan []byte {
-	if d.stream == nil {
-		return nil
+func (d *Device) decryptLoop() {
+	defer d.wg.Done()
+	defer close(d.tsCh)
+
+	var rest []byte
+	for chunk := range d.stream.Chunks {
+		buf := append(rest, chunk...)
+		rest = nil
+		out := make([]byte, 0, len(buf))
+		i := 0
+		for i+188 <= len(buf) {
+			if buf[i] != 0x47 {
+				i++
+				continue
+			}
+			if i+188 < len(buf) && buf[i+188] != 0x47 {
+				i++
+				continue
+			}
+			var dec [188]byte
+			iodata.DecryptTSPacket(dec[:], buf[i:i+188], d.cipher, false)
+			out = append(out, dec[:]...)
+			i += 188
+		}
+		if i < len(buf) {
+			rest = append([]byte(nil), buf[i:]...)
+		}
+		if len(out) > 0 {
+			d.tsCh <- out
+		}
 	}
-	return d.stream.Chunks
+}
+
+// TS は復号済みの TS を流す。StartTS の前は nil。
+func (d *Device) TS() <-chan []byte {
+	return d.tsCh
 }
 
 // Close は受信を止めて閉じる。
@@ -221,11 +284,13 @@ func (d *Device) Close() error {
 	var errs []error
 	if d.stream != nil {
 		d.stream.Stop()
+		d.wg.Wait()
 		if d.stream.Dropped > 0 || d.stream.Errors > 0 {
 			fmt.Fprintf(d.log, "USB: dropped %d chunks, %d failed transfers (last: %v)\n",
 				d.stream.Dropped, d.stream.Errors, d.stream.LastError)
 		}
 	}
+	_ = d.WriteDemod(0x01, 0x01)
 	errs = append(errs, d.USB.Close())
 	return errors.Join(errs...)
 }

@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/waya0125/reconeseg/internal/gvsc200"
+	"github.com/waya0125/reconeseg/internal/gvsc400"
 	"github.com/waya0125/reconeseg/internal/siano"
 	"github.com/waya0125/reconeseg/internal/uot100"
 	"github.com/waya0125/reconeseg/internal/usbfs"
@@ -47,10 +49,10 @@ func (m model) unusable() string {
 
 var models = []model{
 	{name: "KEIAN KDK-ONESEG-MINI/U2（Siano Nova B）", id: usbfs.ID{Vendor: 0x187f, Product: 0x0201}, open: openSiano},
-	// UOT-100 と GV-SC200 は、2026-11-28 時点で初期化・選局までは実機で通るが、復調のロックと TS はまだ確かめていない
+	// UOT-100 は、2026-11-28 時点で初期化・選局までは実機で通るが、復調のロックと TS はまだ確かめていない
 	{name: "ヒロ・コーポレーション UOT-100（SEAGRAND）", id: usbfs.ID{Vendor: 0x10c4, Product: 0x2030}, open: openUOT100},
-	// GV-SC200 は付属アプリが初期化の前に機器と暗号の鍵を交換している（保護の仕組みなので実装しない）。そのため使えない
-	{name: "I-O DATA GV-SC200", id: usbfs.ID{Vendor: 0x04bb, Product: 0x051d}, blocked: "機器との鍵の交換（保護の仕組み）が要るので、reconeseg では使えない"},
+	{name: "I-O DATA GV-SC200（SEGCLIP）", id: usbfs.ID{Vendor: 0x04bb, Product: 0x051d}, open: openGVSC200},
+	{name: "I-O DATA GV-SC400（SEGCLIP）", id: usbfs.ID{Vendor: 0x04bb, Product: 0x0525}, open: openGVSC400},
 }
 
 type found struct {
@@ -275,6 +277,79 @@ func (t *uotTuner) Close() error {
 	}
 	return err
 }
+
+// gvsc200Tuner は I-O DATA GV-SC200（SEGCLIP）。
+type gvsc200Tuner struct {
+	dev *gvsc200.Device
+}
+
+func openGVSC200(path string, _ *options, log io.Writer) (tuner, error) {
+	dev, err := gvsc200.Open(path, log)
+	if err != nil {
+		return nil, err
+	}
+	return &gvsc200Tuner{dev: dev}, nil
+}
+
+func (t *gvsc200Tuner) Path() string { return t.dev.USB.Path() }
+
+func (t *gvsc200Tuner) Tune(ch int, _ *options, _ io.Writer) error {
+	return t.dev.Tune(ch)
+}
+
+func (t *gvsc200Tuner) StartTS(_ *options, log io.Writer) {
+	if err := t.dev.StartTS(); err != nil {
+		fmt.Fprintf(log, "GV-SC200: TS を受け始められない: %v\n", err)
+	}
+}
+
+func (t *gvsc200Tuner) Signal() (string, bool, error) {
+	st, err := t.dev.ReadDemod(gvsc200.RegLock)
+	if err != nil {
+		return "", false, err
+	}
+	lv, _ := t.dev.ReadDemod(gvsc200.RegLevel)
+	locked := gvsc200.Locked(st)
+	return fmt.Sprintf("state: %#02x, level: %#02x (locked %v)", st, lv, locked), locked, nil
+}
+
+func (t *gvsc200Tuner) TS() <-chan []byte { return t.dev.TS() }
+func (t *gvsc200Tuner) Close() error      { return t.dev.Close() }
+
+// gvsc400Tuner は I-O DATA GV-SC400（SEGCLIP）。
+type gvsc400Tuner struct {
+	dev *gvsc400.Device
+}
+
+func openGVSC400(path string, _ *options, log io.Writer) (tuner, error) {
+	dev, err := gvsc400.Open(path, log)
+	if err != nil {
+		return nil, err
+	}
+	return &gvsc400Tuner{dev: dev}, nil
+}
+
+func (t *gvsc400Tuner) Path() string { return t.dev.USB.Path() }
+
+func (t *gvsc400Tuner) Tune(ch int, _ *options, _ io.Writer) error {
+	return t.dev.Tune(ch)
+}
+
+func (t *gvsc400Tuner) StartTS(_ *options, _ io.Writer) {
+	t.dev.StartTS()
+}
+
+func (t *gvsc400Tuner) Signal() (string, bool, error) {
+	s, err := t.dev.Signal()
+	if err != nil {
+		return "", false, err
+	}
+	locked := s.Locked()
+	return fmt.Sprintf("state: %#02x, level: %#02x (locked %v)", s.LockState, s.Level, locked), locked, nil
+}
+
+func (t *gvsc400Tuner) TS() <-chan []byte { return t.dev.TS() }
+func (t *gvsc400Tuner) Close() error      { return t.dev.Close() }
 
 // waitLock は復調が固まるまで待つ（固まらなくても録り始める）。
 func waitLock(t tuner, wait time.Duration, log io.Writer) {

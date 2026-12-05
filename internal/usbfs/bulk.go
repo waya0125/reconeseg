@@ -29,8 +29,11 @@ type ifaceIoctl struct {
 var (
 	ioctlBulk  = ioc(iocRead|iocWrite, 2, unsafe.Sizeof(bulkTransfer{}))
 	ioctlIoctl = ioc(iocRead|iocWrite, 18, unsafe.Sizeof(ifaceIoctl{}))
-	// USBDEVFS_DISCONNECT は _IO('U', 22)
+	// USBDEVFS_RESET は _IO('U', 20)
+	ioctlReset = ioc(iocNone, 20, 0)
+	// USBDEVFS_DISCONNECT は _IO('U', 22)、USBDEVFS_CONNECT は _IO('U', 23)
 	ioctlDisconnect = ioc(iocNone, 22, 0)
+	ioctlConnect    = ioc(iocNone, 23, 0)
 )
 
 // Bulk はバルク転送を 1 回だけ同期で行い、受け渡したバイト数を返す。
@@ -61,4 +64,17 @@ func (d *Device) DisconnectDriver(number uint32) error {
 		return nil
 	}
 	return fmt.Errorf("%s のインターフェース %d からカーネルのドライバーを外せない: %w", d.path, number, err)
+}
+
+// ConnectDriver は外していたカーネルのドライバー（usb-storage など）をインターフェースへ戻す。
+func (d *Device) ConnectDriver(number uint32) error {
+	arg := ifaceIoctl{ifno: int32(number), ioctlCode: int32(ioctlConnect)}
+	_, err := ioctl(d.fd, ioctlIoctl, uintptr(unsafe.Pointer(&arg)))
+	return err
+}
+
+// Reset は USBDEVFS_RESET を送る。
+func (d *Device) Reset() error {
+	_, err := ioctl(d.fd, ioctlReset, 0)
+	return err
 }
