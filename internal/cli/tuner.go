@@ -12,11 +12,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/waya0125/go-dtv/usbfs"
 	"github.com/waya0125/reconeseg/internal/gvsc200"
 	"github.com/waya0125/reconeseg/internal/gvsc400"
 	"github.com/waya0125/reconeseg/internal/siano"
 	"github.com/waya0125/reconeseg/internal/uot100"
-	"github.com/waya0125/reconeseg/internal/usbfs"
 )
 
 // tuner は 1 台のワンセグチューナー。機種ごとの違いは制御だけで、出るのはどれもスクランブルの無い TS。

@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/waya0125/reconeseg/internal/tscheck"
+	"github.com/waya0125/go-dtv/tscheck"
 )
 
 // Main はコマンドの入口。終わりのコードを返す。

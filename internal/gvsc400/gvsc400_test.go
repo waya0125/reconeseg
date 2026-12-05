@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/waya0125/reconeseg/internal/iodata"
+	"github.com/waya0125/go-dtv/iodata"
 )
 
 type fakeBotBus struct {

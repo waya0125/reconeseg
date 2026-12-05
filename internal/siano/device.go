@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/waya0125/reconeseg/internal/usbfs"
+	"github.com/waya0125/go-dtv/usbfs"
 )
 
 const (

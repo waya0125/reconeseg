@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/waya0125/reconeseg/internal/iodata"
-	"github.com/waya0125/reconeseg/internal/usbfs"
+	"github.com/waya0125/go-dtv/iodata"
+	"github.com/waya0125/go-dtv/usbfs"
 )
 
 const (
